@@ -25,5 +25,9 @@ func NewAuth(userUserCase *usecase.UserUseCase) fiber.Handler {
 }
 
 func GetUser(ctx *fiber.Ctx) *model.Auth {
-	return ctx.Locals("auth").(*model.Auth)
+	auth, ok := ctx.Locals("auth").(*model.Auth)
+	if !ok {
+		return nil
+	}
+	return auth
 }

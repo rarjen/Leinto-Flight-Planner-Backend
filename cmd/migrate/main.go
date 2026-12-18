@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"flag"
 	"fmt"
 	"golang-clean-architecture/internal/config"
@@ -11,6 +12,8 @@ import (
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
+	"github.com/lib/pq"
+	"github.com/sirupsen/logrus"
 )
 
 func main() {
@@ -40,6 +43,12 @@ func main() {
 	sslMode := viperConfig.GetString("database.ssl_mode")
 	if sslMode == "" {
 		sslMode = "disable"
+	}
+
+	if *action != "down" && *action != "force" {
+		if err := ensureDatabaseExists(host, port, username, password, sslMode, database, logger); err != nil {
+			logger.Fatalf("Failed to ensure database exists: %v", err)
+		}
 	}
 
 	dbURL := fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=%s",
@@ -89,4 +98,30 @@ func createMigrationFile(name string) {
 	}
 
 	fmt.Printf("File migrasi berhasil dibuat:\n - %s\n - %s\n", upFile, downFile)
+}
+
+func ensureDatabaseExists(host string, port int, username, password, sslMode, dbName string, logger *logrus.Logger) error {
+	adminURL := fmt.Sprintf("postgres://%s:%s@%s:%d/postgres?sslmode=%s",
+		username, password, host, port, sslMode,
+	)
+
+	db, err := sql.Open("postgres", adminURL)
+	if err != nil {
+		return fmt.Errorf("failed to open admin database connection: %w", err)
+	}
+	defer db.Close()
+
+	var exists bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)", dbName).Scan(&exists); err != nil {
+		return fmt.Errorf("failed to check database existence: %w", err)
+	}
+
+	if !exists {
+		if _, err := db.Exec("CREATE DATABASE " + pq.QuoteIdentifier(dbName)); err != nil {
+			return fmt.Errorf("failed to create database %q: %w", dbName, err)
+		}
+		logger.Infof("Database %q created successfully", dbName)
+	}
+
+	return nil
 }

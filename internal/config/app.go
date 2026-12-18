@@ -1,11 +1,14 @@
 package config
 
 import (
+	"context"
+	"golang-clean-architecture/internal/delivery/cron"
 	"golang-clean-architecture/internal/delivery/http"
 	"golang-clean-architecture/internal/delivery/http/middleware"
 	"golang-clean-architecture/internal/delivery/http/route"
 	"golang-clean-architecture/internal/repository"
 	"golang-clean-architecture/internal/usecase"
+	"time"
 
 	gatewayMessaging "golang-clean-architecture/internal/gateway/messaging"
 
@@ -19,6 +22,7 @@ import (
 )
 
 type BootstrapConfig struct {
+	Ctx      context.Context
 	DB       *gorm.DB
 	App      *fiber.App
 	Log      *logrus.Logger
@@ -33,6 +37,7 @@ func Bootstrap(config *BootstrapConfig) {
 	userRepository := repository.NewUserRepository(config.Log)
 	contactRepository := repository.NewContactRepository(config.Log)
 	addressRepository := repository.NewAddressRepository(config.Log)
+	flightLogRepository := repository.NewFlightLogRepository(config.Log)
 
 	// 2. Setup Messaging Producers (RabbitMQ)
 	var userProducer *gatewayMessaging.UserProducer
@@ -45,22 +50,39 @@ func Bootstrap(config *BootstrapConfig) {
 	userUseCase := usecase.NewUserUseCase(config.DB, config.Log, config.Validate, userRepository, userProducer)
 	contactUseCase := usecase.NewContactUseCase(config.DB, config.Log, config.Validate, contactRepository)
 	addressUseCase := usecase.NewAddressUseCase(config.DB, config.Log, config.Validate, contactRepository, addressRepository)
+	flightLogUseCase := usecase.NewFlightLogUseCase(config.DB, config.Log, config.Validate, flightLogRepository)
 
 	// 4. Setup HTTP Controllers & Middlewares
 	userController := http.NewUserController(userUseCase, config.Log)
 	contactController := http.NewContactController(contactUseCase, config.Log)
 	addressController := http.NewAddressController(addressUseCase, config.Log)
+	flightLogController := http.NewFlightLogController(flightLogUseCase, config.Log)
 
 	authMiddleware := middleware.NewAuth(userUseCase)
 
 	routeConfig := route.RouteConfig{
-		App:               config.App,
-		UserController:    userController,
-		ContactController: contactController,
-		AddressController: addressController,
-		AuthMiddleware:    authMiddleware,
+		App:                 config.App,
+		UserController:      userController,
+		ContactController:   contactController,
+		AddressController:   addressController,
+		FlightLogController: flightLogController,
+		AuthMiddleware:      authMiddleware,
 	}
 	routeConfig.Setup()
+
+	// 5. Setup & Run Background Cron Jobs
+	cronEnabled := true
+	if config.Config != nil && config.Config.IsSet("cron.flight_log.enabled") {
+		cronEnabled = config.Config.GetBool("cron.flight_log.enabled")
+	}
+	if cronEnabled && config.Ctx != nil {
+		intervalSeconds := 60
+		if config.Config != nil && config.Config.IsSet("cron.flight_log.interval_seconds") {
+			intervalSeconds = config.Config.GetInt("cron.flight_log.interval_seconds")
+		}
+		flightLogCron := cron.NewFlightLogCron(flightLogUseCase, config.Log, time.Duration(intervalSeconds)*time.Second)
+		go flightLogCron.Start(config.Ctx)
+	}
 
 	// 5. Setup & Run RabbitMQ Consumers (Background Workers)
 	// if config.RabbitCh != nil {
