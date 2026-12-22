@@ -63,7 +63,7 @@ func (c *FlightLogController) List(ctx *fiber.Ctx) error {
 		Size:         ctx.QueryInt("size", 10),
 	}
 
-	responses, total, err := c.UseCase.Search(ctx.UserContext(), request)
+	responses, stats, total, err := c.UseCase.Search(ctx.UserContext(), request)
 	if err != nil {
 		c.Log.WithError(err).Warn("error listing flight logs")
 		return err
@@ -76,9 +76,10 @@ func (c *FlightLogController) List(ctx *fiber.Ctx) error {
 		TotalPage: int64(math.Ceil(float64(total) / float64(request.Size))),
 	}
 
-	return ctx.JSON(model.WebResponse[[]model.FlightLogResponse]{
-		Data:   responses,
-		Paging: paging,
+	return ctx.JSON(model.FlightLogListResponse{
+		Data:       responses,
+		Statistics: stats,
+		Paging:     paging,
 	})
 }
 

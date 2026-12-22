@@ -52,6 +52,23 @@ func (r *FlightLogRepository) Search(db *gorm.DB, request *model.SearchFlightLog
 	return flightLogs, total, nil
 }
 
+type flightLogStatsResult struct {
+	TotalFlight   int64 `gorm:"column:total_flight"`
+	TotalDuration int64 `gorm:"column:total_duration"`
+}
+
+func (r *FlightLogRepository) GetStatisticsByUsername(db *gorm.DB, username string) (int64, int64, error) {
+	var result flightLogStatsResult
+	err := db.Model(&entity.FlightLog{}).
+		Select("COUNT(*) AS total_flight, COALESCE(SUM(flight_duration), 0) AS total_duration").
+		Where("username = ? AND flight_status = ? AND deleted_at IS NULL", username, entity.FlightStatusCompleted).
+		Scan(&result).Error
+	if err != nil {
+		return 0, 0, err
+	}
+	return result.TotalFlight, result.TotalDuration, nil
+}
+
 func (r *FlightLogRepository) FilterFlightLog(request *model.SearchFlightLogRequest) func(tx *gorm.DB) *gorm.DB {
 	return func(tx *gorm.DB) *gorm.DB {
 		tx = tx.Where("deleted_at IS NULL")

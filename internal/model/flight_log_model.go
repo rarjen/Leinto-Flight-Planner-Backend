@@ -20,6 +20,17 @@ type FlightLogResponse struct {
 	ModifiedBy         string    `json:"modified_by"`
 }
 
+type FlightLogStatistics struct {
+	TotalFlight int64   `json:"total_flight"`
+	TotalHour   float64 `json:"total_hour"`
+}
+
+type FlightLogListResponse struct {
+	Data       []FlightLogResponse  `json:"data"`
+	Statistics *FlightLogStatistics `json:"statistics"`
+	Paging     *PageMetadata        `json:"paging,omitempty"`
+}
+
 type CreateFlightLogRequest struct {
 	Username       string    `json:"username" validate:"required,max=255"`
 	Origin         string    `json:"origin" validate:"required,min=3,max=4"`
@@ -57,7 +68,7 @@ type DeleteFlightLogRequest struct {
 }
 
 type SearchFlightLogRequest struct {
-	Username     string `json:"username" validate:"omitempty,max=255"`
+	Username     string `json:"username" validate:"required,max=255"`
 	Origin       string `json:"origin" validate:"max=4"`
 	Destination  string `json:"destination" validate:"max=4"`
 	AircraftType string `json:"aircraft_type" validate:"max=255"`

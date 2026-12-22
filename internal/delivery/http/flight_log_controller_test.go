@@ -124,8 +124,67 @@ func TestCreateFlightLog(t *testing.T) {
 	assert.Equal(t, "WADD", responseBody.Data.Destination)
 	assert.Equal(t, entity.FlightStatusOnProgress, responseBody.Data.FlightStatus)
 	assert.True(t, expectedZulu.Equal(responseBody.Data.FlightDateZuluTime))
-	assert.Equal(t, expectedZulu.Unix()+duration, responseBody.Data.ExpiredTime)
+	assert.Equal(t, expectedZulu.Add(48*time.Hour).Unix(), responseBody.Data.ExpiredTime)
 	assert.True(t, responseBody.Data.IsActive)
+}
+
+func TestCreateFlightLogBlockedWhenLastOnProgress(t *testing.T) {
+	env := setupFlightLogTestEnv(t)
+	user := env.setupUser(t)
+
+	flightDate := time.Now().UTC().Add(1 * time.Hour).Truncate(time.Second)
+	bodyJson, err := json.Marshal(model.CreateFlightLogRequest{
+		Username:       user.ID,
+		Origin:         "WIII",
+		Destination:    "WADD",
+		AircraftType:   "B738",
+		FlightDate:     flightDate,
+		FlightDuration: 3600,
+	})
+	require.NoError(t, err)
+
+	// 1. First flight log succeeds (ON_PROGRESS)
+	req1 := httptest.NewRequest(http.MethodPost, "/api/flight-logs", strings.NewReader(string(bodyJson)))
+	req1.Header.Set("Content-Type", "application/json")
+	resp1, err := env.app.Test(req1)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusCreated, resp1.StatusCode)
+
+	bytes1, err := io.ReadAll(resp1.Body)
+	require.NoError(t, err)
+	created1 := new(model.WebResponse[model.FlightLogResponse])
+	require.NoError(t, json.Unmarshal(bytes1, created1))
+
+	// 2. Second flight log while first is still ON_PROGRESS returns 409 Conflict with active flight details
+	req2 := httptest.NewRequest(http.MethodPost, "/api/flight-logs", strings.NewReader(string(bodyJson)))
+	req2.Header.Set("Content-Type", "application/json")
+	resp2, err := env.app.Test(req2)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusConflict, resp2.StatusCode)
+
+	bytes2, err := io.ReadAll(resp2.Body)
+	require.NoError(t, err)
+	errBody := new(model.WebResponse[any])
+	require.NoError(t, json.Unmarshal(bytes2, errBody))
+	assert.Equal(
+		t,
+		"cannot create new flight log: active flight WIII -> WADD (B738, id: "+created1.Data.ID+") is still ON_PROGRESS; please complete or cancel it first",
+		errBody.Errors,
+	)
+
+	// 3. Complete the first flight log
+	patchReq := httptest.NewRequest(http.MethodPatch, "/api/flight-logs/"+created1.Data.ID+"/status", strings.NewReader(`{"flight_status":"COMPLETED"}`))
+	patchReq.Header.Set("Content-Type", "application/json")
+	patchResp, err := env.app.Test(patchReq)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, patchResp.StatusCode)
+
+	// 4. Creating a new flight log after COMPLETED succeeds
+	req3 := httptest.NewRequest(http.MethodPost, "/api/flight-logs", strings.NewReader(string(bodyJson)))
+	req3.Header.Set("Content-Type", "application/json")
+	resp3, err := env.app.Test(req3)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusCreated, resp3.StatusCode)
 }
 
 func TestGetAndListFlightLogs(t *testing.T) {
@@ -133,7 +192,10 @@ func TestGetAndListFlightLogs(t *testing.T) {
 	user := env.setupUser(t)
 
 	now := time.Now().UTC()
-	flight1 := &entity.FlightLog{
+	deletedAt := now
+	deletedBy := user.ID
+
+	completed1 := &entity.FlightLog{
 		ID:                 uuid.New(),
 		Username:           user.ID,
 		Origin:             "WIII",
@@ -142,15 +204,15 @@ func TestGetAndListFlightLogs(t *testing.T) {
 		FlightDate:         now,
 		FlightDateZuluTime: now,
 		FlightDuration:     5400,
-		FlightStatus:       entity.FlightStatusOnProgress,
-		ExpiredTime:        now.Unix() + 5400,
+		FlightStatus:       entity.FlightStatusCompleted,
+		ExpiredTime:        now.Unix() - 120,
 		IsActive:           true,
-		CreatedAt:          now.Add(-2 * time.Minute),
+		CreatedAt:          now.Add(-5 * time.Minute),
 		CreatedBy:          user.ID,
-		ModifiedAt:         now.Add(-2 * time.Minute),
+		ModifiedAt:         now.Add(-5 * time.Minute),
 		ModifiedBy:         user.ID,
 	}
-	flight2 := &entity.FlightLog{
+	completed2 := &entity.FlightLog{
 		ID:                 uuid.New(),
 		Username:           user.ID,
 		Origin:             "WADD",
@@ -162,25 +224,99 @@ func TestGetAndListFlightLogs(t *testing.T) {
 		FlightStatus:       entity.FlightStatusCompleted,
 		ExpiredTime:        now.Unix() - 60,
 		IsActive:           true,
+		CreatedAt:          now.Add(-4 * time.Minute),
+		CreatedBy:          user.ID,
+		ModifiedAt:         now.Add(-4 * time.Minute),
+		ModifiedBy:         user.ID,
+	}
+	onProgress := &entity.FlightLog{
+		ID:                 uuid.New(),
+		Username:           user.ID,
+		Origin:             "WSSS",
+		Destination:        "WMKK",
+		AircraftType:       "A320",
+		FlightDate:         now,
+		FlightDateZuluTime: now,
+		FlightDuration:     3600,
+		FlightStatus:       entity.FlightStatusOnProgress,
+		ExpiredTime:        now.Unix() + 3600,
+		IsActive:           true,
+		CreatedAt:          now.Add(-3 * time.Minute),
+		CreatedBy:          user.ID,
+		ModifiedAt:         now.Add(-3 * time.Minute),
+		ModifiedBy:         user.ID,
+	}
+	cancelled := &entity.FlightLog{
+		ID:                 uuid.New(),
+		Username:           user.ID,
+		Origin:             "WMKK",
+		Destination:        "WIII",
+		AircraftType:       "B738",
+		FlightDate:         now,
+		FlightDateZuluTime: now,
+		FlightDuration:     3600,
+		FlightStatus:       entity.FlightStatusCancelled,
+		ExpiredTime:        now.Unix() - 30,
+		IsActive:           true,
+		CreatedAt:          now.Add(-2 * time.Minute),
+		CreatedBy:          user.ID,
+		ModifiedAt:         now.Add(-2 * time.Minute),
+		ModifiedBy:         user.ID,
+	}
+	deletedCompleted := &entity.FlightLog{
+		ID:                 uuid.New(),
+		Username:           user.ID,
+		Origin:             "WIII",
+		Destination:        "WARR",
+		AircraftType:       "B738",
+		FlightDate:         now,
+		FlightDateZuluTime: now,
+		FlightDuration:     3600,
+		FlightStatus:       entity.FlightStatusCompleted,
+		ExpiredTime:        now.Unix() - 10,
+		IsActive:           false,
+		DeletedAt:          &deletedAt,
+		DeletedBy:          &deletedBy,
 		CreatedAt:          now.Add(-1 * time.Minute),
 		CreatedBy:          user.ID,
 		ModifiedAt:         now.Add(-1 * time.Minute),
 		ModifiedBy:         user.ID,
 	}
-	require.NoError(t, env.db.Create(flight1).Error)
-	require.NoError(t, env.db.Create(flight2).Error)
+	require.NoError(t, env.db.Create(completed1).Error)
+	require.NoError(t, env.db.Create(completed2).Error)
+	require.NoError(t, env.db.Create(onProgress).Error)
+	require.NoError(t, env.db.Create(cancelled).Error)
+	require.NoError(t, env.db.Create(deletedCompleted).Error)
 
 	// GET single without any auth header
-	getReq := httptest.NewRequest(http.MethodGet, "/api/flight-logs/"+flight1.ID.String(), nil)
+	getReq := httptest.NewRequest(http.MethodGet, "/api/flight-logs/"+completed1.ID.String(), nil)
 	getResp, err := env.app.Test(getReq)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, getResp.StatusCode)
 
-	// LIST without any auth header or query param (must not panic)
-	allReq := httptest.NewRequest(http.MethodGet, "/api/flight-logs", nil)
-	allResp, err := env.app.Test(allReq)
+	// LIST without username must return 400 Bad Request
+	missingUserReq := httptest.NewRequest(http.MethodGet, "/api/flight-logs", nil)
+	missingUserResp, err := env.app.Test(missingUserReq)
 	require.NoError(t, err)
-	assert.Equal(t, http.StatusOK, allResp.StatusCode)
+	assert.Equal(t, http.StatusBadRequest, missingUserResp.StatusCode)
+
+	// LIST paginated (size=1) must return statistics across all COMPLETED active flights for user
+	pagedReq := httptest.NewRequest(http.MethodGet, "/api/flight-logs?username="+user.ID+"&page=1&size=1", nil)
+	pagedResp, err := env.app.Test(pagedReq)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, pagedResp.StatusCode)
+
+	pagedBytes, err := io.ReadAll(pagedResp.Body)
+	require.NoError(t, err)
+
+	pagedBody := new(model.FlightLogListResponse)
+	require.NoError(t, json.Unmarshal(pagedBytes, pagedBody))
+	assert.Len(t, pagedBody.Data, 1)
+	require.NotNil(t, pagedBody.Paging)
+	assert.Equal(t, int64(4), pagedBody.Paging.TotalItem)
+	require.NotNil(t, pagedBody.Statistics)
+	assert.Equal(t, int64(2), pagedBody.Statistics.TotalFlight)
+	assert.Equal(t, 3.5, pagedBody.Statistics.TotalHour)
 
 	// LIST with username + flight_status filter
 	listReq := httptest.NewRequest(http.MethodGet, "/api/flight-logs?username="+user.ID+"&flight_status=COMPLETED&page=1&size=10", nil)
@@ -191,10 +327,27 @@ func TestGetAndListFlightLogs(t *testing.T) {
 	bytes, err := io.ReadAll(listResp.Body)
 	require.NoError(t, err)
 
-	listBody := new(model.WebResponse[[]model.FlightLogResponse])
+	listBody := new(model.FlightLogListResponse)
 	require.NoError(t, json.Unmarshal(bytes, listBody))
-	assert.Len(t, listBody.Data, 1)
-	assert.Equal(t, flight2.ID.String(), listBody.Data[0].ID)
+	assert.Len(t, listBody.Data, 2)
+	require.NotNil(t, listBody.Statistics)
+	assert.Equal(t, int64(2), listBody.Statistics.TotalFlight)
+	assert.Equal(t, 3.5, listBody.Statistics.TotalHour)
+
+	// LIST for user with 0 completed flights returns zero statistics
+	emptyReq := httptest.NewRequest(http.MethodGet, "/api/flight-logs?username=empty_pilot", nil)
+	emptyResp, err := env.app.Test(emptyReq)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, emptyResp.StatusCode)
+
+	emptyBytes, err := io.ReadAll(emptyResp.Body)
+	require.NoError(t, err)
+
+	emptyBody := new(model.FlightLogListResponse)
+	require.NoError(t, json.Unmarshal(emptyBytes, emptyBody))
+	require.NotNil(t, emptyBody.Statistics)
+	assert.Equal(t, int64(0), emptyBody.Statistics.TotalFlight)
+	assert.Equal(t, float64(0), emptyBody.Statistics.TotalHour)
 }
 
 func TestCronCompleteExpiredFlights(t *testing.T) {
@@ -321,6 +474,62 @@ func TestUpdateLastFlightAfterCompleted(t *testing.T) {
 	require.NoError(t, json.Unmarshal(bytes, responseBody))
 	assert.Equal(t, entity.FlightStatusCancelled, responseBody.Data.FlightStatus)
 	assert.Equal(t, user.ID, responseBody.Data.ModifiedBy)
+}
+
+func TestUpdateLastFlightExpiredTime(t *testing.T) {
+	env := setupFlightLogTestEnv(t)
+	user := env.setupUser(t)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	lastFlight := &entity.FlightLog{
+		ID:                 uuid.New(),
+		Username:           user.ID,
+		Origin:             "WIII",
+		Destination:        "WADD",
+		AircraftType:       "B738",
+		FlightDate:         now,
+		FlightDateZuluTime: now,
+		FlightDuration:     3600,
+		FlightStatus:       entity.FlightStatusOnProgress,
+		ExpiredTime:        now.Add(48 * time.Hour).Unix(),
+		IsActive:           true,
+		CreatedAt:          now,
+		CreatedBy:          user.ID,
+		ModifiedAt:         now,
+		ModifiedBy:         user.ID,
+	}
+	require.NoError(t, env.db.Create(lastFlight).Error)
+
+	wibLoc := time.FixedZone("WIB", 7*3600)
+	newFlightDate := time.Now().In(wibLoc).Add(3 * time.Hour).Truncate(time.Second)
+	expectedZulu := newFlightDate.UTC()
+
+	putBody, err := json.Marshal(model.UpdateFlightLogRequest{
+		Username:       user.ID,
+		Origin:         "WIII",
+		Destination:    "WARR",
+		AircraftType:   "B739",
+		FlightDate:     newFlightDate,
+		FlightDuration: 7200,
+		FlightStatus:   entity.FlightStatusOnProgress,
+	})
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodPut, "/api/flight-logs/"+lastFlight.ID.String(), strings.NewReader(string(putBody)))
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := env.app.Test(req)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	bytes, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	responseBody := new(model.WebResponse[model.FlightLogResponse])
+	require.NoError(t, json.Unmarshal(bytes, responseBody))
+	assert.Equal(t, int64(7200), responseBody.Data.FlightDuration)
+	assert.True(t, expectedZulu.Equal(responseBody.Data.FlightDateZuluTime))
+	assert.Equal(t, expectedZulu.Add(48*time.Hour).Unix(), responseBody.Data.ExpiredTime)
 }
 
 func TestUpdatePastFlightForbidden(t *testing.T) {

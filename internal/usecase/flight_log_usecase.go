@@ -2,10 +2,13 @@ package usecase
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"golang-clean-architecture/internal/entity"
 	"golang-clean-architecture/internal/model"
 	"golang-clean-architecture/internal/model/converter"
 	"golang-clean-architecture/internal/repository"
+	"math"
 	"strings"
 	"time"
 
@@ -15,6 +18,8 @@ import (
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 )
+
+const flightLogExpiryDuration = 48 * time.Hour
 
 type FlightLogUseCase struct {
 	DB                  *gorm.DB
@@ -42,9 +47,28 @@ func (c *FlightLogUseCase) Create(ctx context.Context, request *model.CreateFlig
 		return nil, fiber.ErrBadRequest
 	}
 
+	lastFlight := new(entity.FlightLog)
+	err := c.FlightLogRepository.FindLastByUsername(tx, lastFlight, request.Username)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		c.Log.WithError(err).Error("error checking last flight log")
+		return nil, fiber.ErrInternalServerError
+	}
+	if err == nil && lastFlight.FlightStatus == entity.FlightStatusOnProgress {
+		return nil, fiber.NewError(
+			fiber.StatusConflict,
+			fmt.Sprintf(
+				"cannot create new flight log: active flight %s -> %s (%s, id: %s) is still ON_PROGRESS; please complete or cancel it first",
+				lastFlight.Origin,
+				lastFlight.Destination,
+				lastFlight.AircraftType,
+				lastFlight.ID.String(),
+			),
+		)
+	}
+
 	now := time.Now().UTC()
 	zuluTime := request.FlightDate.UTC()
-	expiredTime := zuluTime.Unix() + request.FlightDuration
+	expiredTime := zuluTime.Add(flightLogExpiryDuration).Unix()
 
 	flightLog := &entity.FlightLog{
 		ID:                 uuid.New(),
@@ -107,24 +131,30 @@ func (c *FlightLogUseCase) Get(ctx context.Context, request *model.GetFlightLogR
 	return converter.FlightLogToResponse(flightLog), nil
 }
 
-func (c *FlightLogUseCase) Search(ctx context.Context, request *model.SearchFlightLogRequest) ([]model.FlightLogResponse, int64, error) {
+func (c *FlightLogUseCase) Search(ctx context.Context, request *model.SearchFlightLogRequest) ([]model.FlightLogResponse, *model.FlightLogStatistics, int64, error) {
 	tx := c.DB.WithContext(ctx).Begin()
 	defer tx.Rollback()
 
 	if err := c.Validate.Struct(request); err != nil {
 		c.Log.WithError(err).Warn("error validating search flight log request")
-		return nil, 0, fiber.ErrBadRequest
+		return nil, nil, 0, fiber.ErrBadRequest
 	}
 
 	flightLogs, total, err := c.FlightLogRepository.Search(tx, request)
 	if err != nil {
 		c.Log.WithError(err).Error("error searching flight logs")
-		return nil, 0, fiber.ErrInternalServerError
+		return nil, nil, 0, fiber.ErrInternalServerError
+	}
+
+	totalFlight, totalDuration, err := c.FlightLogRepository.GetStatisticsByUsername(tx, request.Username)
+	if err != nil {
+		c.Log.WithError(err).Error("error getting flight log statistics")
+		return nil, nil, 0, fiber.ErrInternalServerError
 	}
 
 	if err := tx.Commit().Error; err != nil {
 		c.Log.WithError(err).Error("error committing search flight log transaction")
-		return nil, 0, fiber.ErrInternalServerError
+		return nil, nil, 0, fiber.ErrInternalServerError
 	}
 
 	responses := make([]model.FlightLogResponse, len(flightLogs))
@@ -132,7 +162,13 @@ func (c *FlightLogUseCase) Search(ctx context.Context, request *model.SearchFlig
 		responses[i] = *converter.FlightLogToResponse(&flightLogs[i])
 	}
 
-	return responses, total, nil
+	totalHour := math.Round((float64(totalDuration)/3600.0)*100) / 100
+	stats := &model.FlightLogStatistics{
+		TotalFlight: totalFlight,
+		TotalHour:   totalHour,
+	}
+
+	return responses, stats, total, nil
 }
 
 func (c *FlightLogUseCase) Update(ctx context.Context, request *model.UpdateFlightLogRequest) (*model.FlightLogResponse, error) {
@@ -173,7 +209,7 @@ func (c *FlightLogUseCase) Update(ctx context.Context, request *model.UpdateFlig
 	flightLog.FlightDate = request.FlightDate
 	flightLog.FlightDateZuluTime = zuluTime
 	flightLog.FlightDuration = request.FlightDuration
-	flightLog.ExpiredTime = zuluTime.Unix() + request.FlightDuration
+	flightLog.ExpiredTime = zuluTime.Add(flightLogExpiryDuration).Unix()
 	if request.FlightStatus != "" {
 		flightLog.FlightStatus = request.FlightStatus
 	}
