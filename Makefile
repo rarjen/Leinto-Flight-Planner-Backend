@@ -1,6 +1,6 @@
 MIGRATIONS_DIR := db/migrations
 
-.PHONY: migrate-create migrate-up migrate-down test run-web run-worker run-all
+.PHONY: migrate-create migrate-up migrate-down seed test run-web run-worker run-all
 
 # Membuat file migration SQL baru
 migrate-create:
@@ -16,6 +16,9 @@ migrate-up:
 
 migrate-down:
 	go run cmd/migrate/main.go -action=down
+
+seed:
+	go run cmd/seed/main.go
 
 test:
 	go test -v ./test/...

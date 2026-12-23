@@ -12,6 +12,7 @@ type RouteConfig struct {
 	ContactController   *http.ContactController
 	AddressController   *http.AddressController
 	FlightLogController *http.FlightLogController
+	AircraftController  *http.AircraftController
 	AuthMiddleware      fiber.Handler
 }
 
@@ -31,6 +32,11 @@ func (c *RouteConfig) SetupGuestRoute() {
 		c.App.Put("/api/flight-logs/:flightLogId", c.FlightLogController.Update)
 		c.App.Patch("/api/flight-logs/:flightLogId/status", c.FlightLogController.UpdateStatus)
 		c.App.Delete("/api/flight-logs/:flightLogId", c.FlightLogController.Delete)
+	}
+
+	if c.AircraftController != nil {
+		c.App.Get("/api/aircrafts", c.AircraftController.List)
+		c.App.Get("/api/aircrafts/:aircraftId", c.AircraftController.Get)
 	}
 }
 
