@@ -43,5 +43,10 @@
     "username": "guest",
     "password": "guest",
     "vhost": "/"
+  },
+  "seeder": {
+    "aircraft": {
+      "enabled": true
+    }
   }
 }

@@ -7,6 +7,7 @@ import (
 	"golang-clean-architecture/internal/delivery/http/middleware"
 	"golang-clean-architecture/internal/delivery/http/route"
 	"golang-clean-architecture/internal/repository"
+	"golang-clean-architecture/internal/seeder"
 	"golang-clean-architecture/internal/usecase"
 	"time"
 
@@ -38,6 +39,7 @@ func Bootstrap(config *BootstrapConfig) {
 	contactRepository := repository.NewContactRepository(config.Log)
 	addressRepository := repository.NewAddressRepository(config.Log)
 	flightLogRepository := repository.NewFlightLogRepository(config.Log)
+	aircraftRepository := repository.NewAircraftRepository(config.Log)
 
 	// 2. Setup Messaging Producers (RabbitMQ)
 	var userProducer *gatewayMessaging.UserProducer
@@ -51,12 +53,14 @@ func Bootstrap(config *BootstrapConfig) {
 	contactUseCase := usecase.NewContactUseCase(config.DB, config.Log, config.Validate, contactRepository)
 	addressUseCase := usecase.NewAddressUseCase(config.DB, config.Log, config.Validate, contactRepository, addressRepository)
 	flightLogUseCase := usecase.NewFlightLogUseCase(config.DB, config.Log, config.Validate, flightLogRepository)
+	aircraftUseCase := usecase.NewAircraftUseCase(config.DB, config.Log, config.Validate, aircraftRepository)
 
 	// 4. Setup HTTP Controllers & Middlewares
 	userController := http.NewUserController(userUseCase, config.Log)
 	contactController := http.NewContactController(contactUseCase, config.Log)
 	addressController := http.NewAddressController(addressUseCase, config.Log)
 	flightLogController := http.NewFlightLogController(flightLogUseCase, config.Log)
+	aircraftController := http.NewAircraftController(aircraftUseCase, config.Log)
 
 	authMiddleware := middleware.NewAuth(userUseCase)
 
@@ -66,11 +70,23 @@ func Bootstrap(config *BootstrapConfig) {
 		ContactController:   contactController,
 		AddressController:   addressController,
 		FlightLogController: flightLogController,
+		AircraftController:  aircraftController,
 		AuthMiddleware:      authMiddleware,
 	}
 	routeConfig.Setup()
 
-	// 5. Setup & Run Background Cron Jobs
+	// 5. Run Idempotent Seeders
+	seederEnabled := true
+	if config.Config != nil && config.Config.IsSet("seeder.aircraft.enabled") {
+		seederEnabled = config.Config.GetBool("seeder.aircraft.enabled")
+	}
+	if seederEnabled && config.Ctx != nil {
+		if err := seeder.SeedAircrafts(config.DB, config.Log); err != nil {
+			config.Log.WithError(err).Error("Aircraft seeder failed on startup (ensure migrations are applied)")
+		}
+	}
+
+	// 6. Setup & Run Background Cron Jobs
 	cronEnabled := true
 	if config.Config != nil && config.Config.IsSet("cron.flight_log.enabled") {
 		cronEnabled = config.Config.GetBool("cron.flight_log.enabled")
